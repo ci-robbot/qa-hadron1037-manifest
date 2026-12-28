@@ -1,0 +1,278 @@
+name: replay-base
+'on':
+  push:
+    branches:
+    - base
+    - head
+    tags:
+    - v*
+jobs:
+  toolchain:
+    needs:
+    - sources
+    runs-on: ubuntu-26.04
+    permissions:
+      packages: write
+      contents: read
+    steps:
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
+      id: metadata
+      with:
+        images: ghcr.io/${{ github.repository }}-toolchain
+        labels: 'org.opencontainers.image.licenses=Apache-2.0
+
+          '
+    - uses: int128/docker-manifest-create-action@3017ee3111145ac278bd27bf53b934f73def55af
+      id: build
+      with:
+        index-annotations: ${{ steps.metadata.outputs.labels }}
+        tags: ${{ steps.metadata.outputs.tags }}
+        sources: 'ghcr.io/${{ github.repository }}-toolchain:${{ github.ref_name }}-amd64
+
+          ghcr.io/${{ github.repository }}-toolchain:${{ github.ref_name }}-arm64
+
+          '
+    - name: Save the index digest for the attest job
+      env:
+        IMAGE: ghcr.io/${{ github.repository }}-toolchain
+        DIGEST: ${{ steps.build.outputs.digest }}
+      run: 'set -eu
+
+        mkdir -p digests
+
+        printf ''%s@%s\n'' "$IMAGE" "$DIGEST" > "digests/${IMAGE##*/}"
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: digest-hadron-toolchain
+        path: digests/
+        if-no-files-found: error
+        retention-days: 1
+    - name: QA verify
+      env:
+        DIGEST: ${{ steps.build.outputs.digest }}
+        TAGS: ${{ steps.metadata.outputs.tags }}
+      run: "set -eu\nIMG=$(cut -d@ -f1 digests/*); \necho \"digest output: $DIGEST\"\necho \"$DIGEST\" | grep -Eq '^sha256:[0-9a-f]{64}$'\ndocker buildx imagetools inspect --raw \"$IMG@$DIGEST\" > idx.json\ntest \"sha256:$(sha256sum idx.json | cut -d' ' -f1)\" = \"$DIGEST\"\nfor t in $TAGS; do docker buildx imagetools inspect --raw \"$t\" > t.json; cmp t.json idx.json; echo \"TAG OK $t\"; done\njq -e '[.manifests[].platform|select(.os==\"linux\")|.architecture]|sort==[\"amd64\",\"arm64\"]' idx.json\njq -e '.annotations[\"org.opencontainers.image.licenses\"]==\"Apache-2.0\"' idx.json\njq -e --arg s \"$GITHUB_SHA\" '.annotations[\"org.opencontainers.image.revision\"]==$s' idx.json\necho \"SHAPE $(jq -cS '{mediaType,schemaVersion,annotationKeys:(.annotations|keys),manifests:[.manifests[]|{mediaType,platform,att:(.annotations[\"vnd.docker.reference.type\"])}]}' idx.json)\"\ndocker pull -q --platform linux/amd64 \"$IMG@$DIGEST\"\ndocker run --rm --platform linux/amd64 \"$IMG@$DIGEST\" cat /arch\
+        \ | grep -x amd64\ndocker pull -q --platform linux/arm64 \"$IMG@$DIGEST\"\ntest \"$(docker image inspect -f '{{.Architecture}}' \"$IMG@$DIGEST\")\" = arm64\necho VERIFIED"
+  container:
+    needs:
+    - sources
+    runs-on: ubuntu-26.04
+    permissions:
+      packages: write
+      contents: read
+    steps:
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
+      id: metadata
+      with:
+        images: ghcr.io/${{ github.repository }}-container
+        labels: 'org.opencontainers.image.licenses=Apache-2.0
+
+          '
+    - uses: int128/docker-manifest-create-action@3017ee3111145ac278bd27bf53b934f73def55af
+      id: build
+      with:
+        index-annotations: ${{ steps.metadata.outputs.labels }}
+        tags: ${{ steps.metadata.outputs.tags }}
+        sources: 'ghcr.io/${{ github.repository }}-container:${{ github.ref_name }}-amd64
+
+          ghcr.io/${{ github.repository }}-container:${{ github.ref_name }}-arm64
+
+          '
+    - name: Save the index digest for the attest job
+      env:
+        IMAGE: ghcr.io/${{ github.repository }}-container
+        DIGEST: ${{ steps.build.outputs.digest }}
+      run: 'set -eu
+
+        mkdir -p digests
+
+        printf ''%s@%s\n'' "$IMAGE" "$DIGEST" > "digests/${IMAGE##*/}"
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: digest-hadron-container
+        path: digests/
+        if-no-files-found: error
+        retention-days: 1
+    - name: QA verify
+      env:
+        DIGEST: ${{ steps.build.outputs.digest }}
+        TAGS: ${{ steps.metadata.outputs.tags }}
+      run: "set -eu\nIMG=$(cut -d@ -f1 digests/*); \necho \"digest output: $DIGEST\"\necho \"$DIGEST\" | grep -Eq '^sha256:[0-9a-f]{64}$'\ndocker buildx imagetools inspect --raw \"$IMG@$DIGEST\" > idx.json\ntest \"sha256:$(sha256sum idx.json | cut -d' ' -f1)\" = \"$DIGEST\"\nfor t in $TAGS; do docker buildx imagetools inspect --raw \"$t\" > t.json; cmp t.json idx.json; echo \"TAG OK $t\"; done\njq -e '[.manifests[].platform|select(.os==\"linux\")|.architecture]|sort==[\"amd64\",\"arm64\"]' idx.json\njq -e '.annotations[\"org.opencontainers.image.licenses\"]==\"Apache-2.0\"' idx.json\njq -e --arg s \"$GITHUB_SHA\" '.annotations[\"org.opencontainers.image.revision\"]==$s' idx.json\necho \"SHAPE $(jq -cS '{mediaType,schemaVersion,annotationKeys:(.annotations|keys),manifests:[.manifests[]|{mediaType,platform,att:(.annotations[\"vnd.docker.reference.type\"])}]}' idx.json)\"\ndocker pull -q --platform linux/amd64 \"$IMG@$DIGEST\"\ndocker run --rm --platform linux/amd64 \"$IMG@$DIGEST\" cat /arch\
+        \ | grep -x amd64\ndocker pull -q --platform linux/arm64 \"$IMG@$DIGEST\"\ntest \"$(docker image inspect -f '{{.Architecture}}' \"$IMG@$DIGEST\")\" = arm64\necho VERIFIED"
+  hadron-bios:
+    needs:
+    - sources
+    runs-on: ubuntu-26.04
+    permissions:
+      packages: write
+      contents: read
+    steps:
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
+      id: metadata
+      with:
+        images: ghcr.io/${{ github.repository }}${{ matrix.kernel == 'cloud' && '-cloud' || '' }}${{ matrix.fips == 'fips' && '-fips' || '' }}
+        labels: 'org.opencontainers.image.licenses=Apache-2.0
+
+          '
+    - uses: int128/docker-manifest-create-action@3017ee3111145ac278bd27bf53b934f73def55af
+      id: build
+      with:
+        index-annotations: ${{ steps.metadata.outputs.labels }}
+        tags: ${{ steps.metadata.outputs.tags }}
+        sources: 'ghcr.io/${{ github.repository }}${{ matrix.kernel == ''cloud'' && ''-cloud'' || '''' }}${{ matrix.fips == ''fips'' && ''-fips'' || '''' }}:${{ github.ref_name }}-amd64
+
+          ghcr.io/${{ github.repository }}${{ matrix.kernel == ''cloud'' && ''-cloud'' || '''' }}${{ matrix.fips == ''fips'' && ''-fips'' || '''' }}:${{ github.ref_name }}-arm64
+
+          '
+    - name: Save the index digest for the attest job
+      env:
+        IMAGE: ghcr.io/${{ github.repository }}${{ matrix.kernel == 'cloud' && '-cloud' || '' }}${{ matrix.fips == 'fips' && '-fips' || '' }}
+        DIGEST: ${{ steps.build.outputs.digest }}
+      run: 'set -eu
+
+        mkdir -p digests
+
+        printf ''%s@%s\n'' "$IMAGE" "$DIGEST" > "digests/${IMAGE##*/}"
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: digest-hadron${{ matrix.kernel == 'cloud' && '-cloud' || '' }}${{ matrix.fips == 'fips' && '-fips' || '' }}
+        path: digests/
+        if-no-files-found: error
+        retention-days: 1
+    - name: QA verify
+      env:
+        DIGEST: ${{ steps.build.outputs.digest }}
+        TAGS: ${{ steps.metadata.outputs.tags }}
+      run: "set -eu\nIMG=$(cut -d@ -f1 digests/*); \necho \"digest output: $DIGEST\"\necho \"$DIGEST\" | grep -Eq '^sha256:[0-9a-f]{64}$'\ndocker buildx imagetools inspect --raw \"$IMG@$DIGEST\" > idx.json\ntest \"sha256:$(sha256sum idx.json | cut -d' ' -f1)\" = \"$DIGEST\"\nfor t in $TAGS; do docker buildx imagetools inspect --raw \"$t\" > t.json; cmp t.json idx.json; echo \"TAG OK $t\"; done\njq -e '[.manifests[].platform|select(.os==\"linux\")|.architecture]|sort==[\"amd64\",\"arm64\"]' idx.json\njq -e '.annotations[\"org.opencontainers.image.licenses\"]==\"Apache-2.0\"' idx.json\njq -e --arg s \"$GITHUB_SHA\" '.annotations[\"org.opencontainers.image.revision\"]==$s' idx.json\necho \"SHAPE $(jq -cS '{mediaType,schemaVersion,annotationKeys:(.annotations|keys),manifests:[.manifests[]|{mediaType,platform,att:(.annotations[\"vnd.docker.reference.type\"])}]}' idx.json)\"\ndocker pull -q --platform linux/amd64 \"$IMG@$DIGEST\"\ndocker run --rm --platform linux/amd64 \"$IMG@$DIGEST\" cat /arch\
+        \ | grep -x amd64\ndocker pull -q --platform linux/arm64 \"$IMG@$DIGEST\"\ntest \"$(docker image inspect -f '{{.Architecture}}' \"$IMG@$DIGEST\")\" = arm64\necho VERIFIED"
+    strategy:
+      matrix:
+        kernel:
+        - cloud
+        - default
+        fips:
+        - no-fips
+        - fips
+      fail-fast: false
+  hadron-trusted:
+    needs:
+    - sources
+    runs-on: ubuntu-26.04
+    permissions:
+      packages: write
+      contents: read
+    steps:
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
+      id: metadata
+      with:
+        images: ghcr.io/${{ github.repository }}${{ matrix.kernel == 'cloud' && '-cloud' || '' }}${{ matrix.fips == 'fips' && '-fips' || '' }}-trusted
+        labels: 'org.opencontainers.image.licenses=Apache-2.0
+
+          '
+    - uses: int128/docker-manifest-create-action@3017ee3111145ac278bd27bf53b934f73def55af
+      id: build
+      with:
+        index-annotations: ${{ steps.metadata.outputs.labels }}
+        tags: ${{ steps.metadata.outputs.tags }}
+        sources: 'ghcr.io/${{ github.repository }}${{ matrix.kernel == ''cloud'' && ''-cloud'' || '''' }}${{ matrix.fips == ''fips'' && ''-fips'' || '''' }}-trusted:${{ github.ref_name }}-amd64
+
+          ghcr.io/${{ github.repository }}${{ matrix.kernel == ''cloud'' && ''-cloud'' || '''' }}${{ matrix.fips == ''fips'' && ''-fips'' || '''' }}-trusted:${{ github.ref_name }}-arm64
+
+          '
+    - name: Save the index digest for the attest job
+      env:
+        IMAGE: ghcr.io/${{ github.repository }}${{ matrix.kernel == 'cloud' && '-cloud' || '' }}${{ matrix.fips == 'fips' && '-fips' || '' }}-trusted
+        DIGEST: ${{ steps.build.outputs.digest }}
+      run: 'set -eu
+
+        mkdir -p digests
+
+        printf ''%s@%s\n'' "$IMAGE" "$DIGEST" > "digests/${IMAGE##*/}"
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: digest-hadron${{ matrix.kernel == 'cloud' && '-cloud' || '' }}${{ matrix.fips == 'fips' && '-fips' || '' }}-trusted
+        path: digests/
+        if-no-files-found: error
+        retention-days: 1
+    - name: QA verify
+      env:
+        DIGEST: ${{ steps.build.outputs.digest }}
+        TAGS: ${{ steps.metadata.outputs.tags }}
+      run: "set -eu\nIMG=$(cut -d@ -f1 digests/*); \necho \"digest output: $DIGEST\"\necho \"$DIGEST\" | grep -Eq '^sha256:[0-9a-f]{64}$'\ndocker buildx imagetools inspect --raw \"$IMG@$DIGEST\" > idx.json\ntest \"sha256:$(sha256sum idx.json | cut -d' ' -f1)\" = \"$DIGEST\"\nfor t in $TAGS; do docker buildx imagetools inspect --raw \"$t\" > t.json; cmp t.json idx.json; echo \"TAG OK $t\"; done\njq -e '[.manifests[].platform|select(.os==\"linux\")|.architecture]|sort==[\"amd64\",\"arm64\"]' idx.json\njq -e '.annotations[\"org.opencontainers.image.licenses\"]==\"Apache-2.0\"' idx.json\njq -e --arg s \"$GITHUB_SHA\" '.annotations[\"org.opencontainers.image.revision\"]==$s' idx.json\necho \"SHAPE $(jq -cS '{mediaType,schemaVersion,annotationKeys:(.annotations|keys),manifests:[.manifests[]|{mediaType,platform,att:(.annotations[\"vnd.docker.reference.type\"])}]}' idx.json)\"\ndocker pull -q --platform linux/amd64 \"$IMG@$DIGEST\"\ndocker run --rm --platform linux/amd64 \"$IMG@$DIGEST\" cat /arch\
+        \ | grep -x amd64\ndocker pull -q --platform linux/arm64 \"$IMG@$DIGEST\"\ntest \"$(docker image inspect -f '{{.Architecture}}' \"$IMG@$DIGEST\")\" = arm64\necho VERIFIED"
+    strategy:
+      matrix:
+        kernel:
+        - cloud
+        - default
+        fips:
+        - no-fips
+        - fips
+      fail-fast: false
+  sources:
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      contents: read
+    steps:
+    - &id001
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - uses: docker/setup-buildx-action@v3
+    - run: 'set -eu
+
+        mkdir ctx; printf ''FROM busybox:1.37\nARG TARGETARCH\nCOPY arch-$TARGETARCH /arch\n'' > ctx/Dockerfile
+
+        echo amd64 > ctx/arch-amd64; echo arm64 > ctx/arch-arm64
+
+        for a in amd64 arm64; do T=""; for s in -toolchain -container _ -cloud -fips -cloud-fips -trusted -cloud-trusted -fips-trusted -cloud-fips-trusted; do [ "$s" = _ ] && s=""; T="$T -t ghcr.io/$GITHUB_REPOSITORY$s:$GITHUB_REF_NAME-$a"; done
+
+        docker buildx build --platform linux/$a --push $T ctx; done'
+  missing-source:
+    needs:
+    - sources
+    runs-on: ubuntu-26.04
+    permissions:
+      packages: write
+      contents: read
+    steps:
+    - *id001
+    - uses: int128/docker-manifest-create-action@3017ee3111145ac278bd27bf53b934f73def55af
+      id: build
+      with:
+        tags: ghcr.io/${{ github.repository }}-toolchain:bad-${{ github.ref_name }}
+        sources: ghcr.io/${{ github.repository }}-toolchain:does-not-exist
+      continue-on-error: true
+    - name: must have failed
+      run: test "${{ steps.build.outcome }}" = failure && echo FAILED AS EXPECTED
